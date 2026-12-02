@@ -28,8 +28,7 @@ const PHASES = Object.freeze([
 ]);
 
 /** 把 "v1.2.3" / "1.2.3-beta.2" 解析成可比较的片段。 */
-function parseVersion(value) {
-  const text = String(value || "").trim().replace(/^v/i, "");
+function parseVersion(value) {  const text = String(value || "").trim().replace(/^v/i, "");
   const match = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-+]([0-9A-Za-z.-]+))?$/.exec(text);
   if (!match) {
     return null;
@@ -129,6 +128,40 @@ function selectAsset(assets, platform, arch) {
   return dmgFiles.find((asset) => !/arm64|x64|x86_64/i.test(asset.name)) || dmgFiles[0];
 }
 
+/**
+ * GitHub 的 releases HTML 页面里，资源链接形如
+ * `/owner/repo/releases/download/v1.2.3/Levil.Notes.1.2.3-arm64.dmg`。
+ * 解析成和 API asset 相同的结构，复用 selectAsset。
+ */
+function parseAssetsFromHtml(html, baseUrl = "https://github.com") {
+  const assets = [];
+  const seen = new Set();
+  const pattern = /href="([^"]*\/releases\/download\/[^"]+)"/g;
+  let match;
+  while ((match = pattern.exec(html))) {
+    const href = match[1].replace(/&amp;/g, "&");
+    const encodedName = href.split("/").pop() || "";
+    let name = encodedName;
+    try {
+      name = decodeURIComponent(encodedName);
+    } catch {
+      // 非法的百分号编码不影响原始名称。
+    }
+    if (!name || seen.has(name)) {
+      continue;
+    }
+    seen.add(name);
+    assets.push({
+      name,
+      size: 0,
+      browser_download_url: href.startsWith("http")
+        ? href
+        : `${baseUrl}${href}`,
+    });
+  }
+  return assets;
+}
+
 function emptyState() {
   return {
     phase: "idle",
@@ -140,7 +173,6 @@ function emptyState() {
     canInstallInApp: false,
   };
 }
-
 function normalizeState(state) {
   const phase = PHASES.includes(state.phase) ? state.phase : "idle";
   const progress = Number(state.progress);
@@ -290,21 +322,57 @@ class UpdateService {
     if (typeof this.fetchImpl !== "function") {
       throw new Error("当前运行环境缺少网络能力。");
     }
+    // 自建镜像（apiBase 被覆盖）时不回退到 github.com，保持镜像语义。
+    const canFallBackToWeb = this.apiBase === "https://api.github.com";
+    try {
+      return await this.fetchLatestFromApi();
+    } catch (error) {
+      if (
+        !canFallBackToWeb ||
+        !error ||
+        error.allowWebFallback !== true
+      ) {
+        throw error;
+      }
+      try {
+        // API 被限流或暂时不可用时，改用公开网页端（限额宽松得多）。
+        return await this.fetchLatestFromWeb();
+      } catch {
+        // 回退也失败时保留最初的真正原因（限流 / 网络错误）。
+        throw error;
+      }
+    }
+  }
+
+  async fetchLatestFromApi() {
     const url = `${this.apiBase}/repos/${this.repository}/releases/latest`;
-    const response = await this.fetchImpl(url, {
-      headers: {
-        Accept: "application/vnd.github+json",
-        "User-Agent": "Levil-Notes-Updater",
-      },
-    });
+    let response;
+    try {
+      response = await this.fetchImpl(url, {
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": "Levil-Notes-Updater",
+        },
+      });
+    } catch (error) {
+      const wrapped = new Error(
+        error && error.message ? error.message : "检查更新失败。",
+      );
+      wrapped.allowWebFallback = true;
+      throw wrapped;
+    }
     if (response.status === 404) {
       throw new Error("仓库还没有发布版本。");
     }
     if (response.status === 403 || response.status === 429) {
-      throw new Error("GitHub 接口触发限流，请稍后再试。");
+      const error = new Error("GitHub 接口触发限流，请稍后再试。");
+      error.allowWebFallback = true;
+      throw error;
     }
     if (!response.ok) {
-      throw new Error(`GitHub 返回 ${response.status}。`);
+      const error = new Error(`GitHub 返回 ${response.status}。`);
+      error.allowWebFallback = response.status >= 500;
+      throw error;
     }
     const release = await response.json();
     const version = String(release.tag_name || release.name || "").replace(
@@ -334,6 +402,68 @@ class UpdateService {
           ? asset.browser_download_url
           : "",
       releaseUrl: String(release.html_url || ""),
+    };
+  }
+
+  /**
+   * API 限流时的回退路径：`/releases/latest` 会 302 到具体 tag，再从
+   * `expanded_assets` 页面解析安装包链接。摘要随后由 resolveExpectedDigest
+   * 去取同名 `.sha256`，所以这里不需要 API 的 digest 字段。
+   */
+  async fetchLatestFromWeb() {
+    const webBase = `https://github.com/${this.repository}`;
+    const latestResponse = await this.fetchImpl(`${webBase}/releases/latest`, {
+      headers: {
+        Accept: "text/html",
+        "User-Agent": "Levil-Notes-Updater",
+      },
+    });
+    if (!latestResponse.ok) {
+      throw new Error(`GitHub 返回 ${latestResponse.status}。`);
+    }
+    const finalUrl = String(latestResponse.url || "");
+    const tagMatch = /\/releases\/tag\/([^/?#]+)/.exec(finalUrl);
+    if (!tagMatch) {
+      throw new Error("无法识别发布版本号。");
+    }
+    const tag = decodeURIComponent(tagMatch[1]);
+    const version = tag.replace(/^v/i, "");
+    if (!parseVersion(version)) {
+      throw new Error("无法识别发布版本号。");
+    }
+    const assetsResponse = await this.fetchImpl(
+      `${webBase}/releases/expanded_assets/${encodeURIComponent(tag)}`,
+      {
+        headers: {
+          Accept: "text/html",
+          "User-Agent": "Levil-Notes-Updater",
+        },
+      },
+    );
+    if (!assetsResponse.ok) {
+      throw new Error(`GitHub 返回 ${assetsResponse.status}。`);
+    }
+    const assets = parseAssetsFromHtml(
+      await assetsResponse.text(),
+      "https://github.com",
+    );
+    const asset = selectAsset(assets, this.platform, this.arch);
+    if (!asset) {
+      throw new Error(
+        this.platform === "win"
+          ? "该版本没有提供 Windows 安装包。"
+          : "该版本没有提供当前架构的 DMG。",
+      );
+    }
+    return {
+      version,
+      notes: "",
+      publishedAt: "",
+      fileName: asset.name,
+      sizeBytes: 0,
+      digest: "",
+      downloadUrl: asset.browser_download_url,
+      releaseUrl: `${webBase}/releases/tag/${encodeURIComponent(tag)}`,
     };
   }
 
@@ -507,6 +637,7 @@ module.exports = {
   UpdateService,
   compareVersions,
   parseVersion,
+  parseAssetsFromHtml,
   selectAsset,
   PHASES,
 };

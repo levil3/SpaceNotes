@@ -15,6 +15,7 @@ const {
   UpdateService,
   compareVersions,
   parseVersion,
+  parseAssetsFromHtml,
   selectAsset,
 } = require("./update.cjs");
 
@@ -52,8 +53,18 @@ function jsonResponse(payload, status = 200) {
   };
 }
 
-function binaryResponse(bytes, status = 200) {
-  const stream = new ReadableStream({
+function htmlResponse(body, { status = 200, url = "" } = {}) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    url,
+    headers: new Map([["content-type", "text/html"]]),
+    text: async () => body,
+    json: async () => ({}),
+  };
+}
+
+function binaryResponse(bytes, status = 200) {  const stream = new ReadableStream({
     start(controller) {
       controller.enqueue(new Uint8Array(bytes));
       controller.close();
@@ -428,5 +439,80 @@ describe("UpdateService", () => {
     const restored = await second.restoreDownloaded();
     expect(restored.phase).toBe("ready");
     expect(restored.info.version).toBe("0.2.0");
+  });
+
+  it("解析 release 网页里的安装包链接", () => {
+    const html = `
+      <a href="/levil3/SpaceNotes/releases/download/v0.1.27/Levil.Notes.0.1.27-arm64.dmg">arm64</a>
+      <a href="/levil3/SpaceNotes/releases/download/v0.1.27/Levil.Notes.0.1.27-x64.dmg">x64</a>
+      <a href="/levil3/SpaceNotes/releases/download/v0.1.27/Levil.Notes.0.1.27-arm64.dmg">dup</a>
+    `;
+    const assets = parseAssetsFromHtml(html);
+    expect(assets.map((asset) => asset.name)).toEqual([
+      "Levil.Notes.0.1.27-arm64.dmg",
+      "Levil.Notes.0.1.27-x64.dmg",
+    ]);
+    expect(assets[0].browser_download_url).toBe(
+      "https://github.com/levil3/SpaceNotes/releases/download/v0.1.27/Levil.Notes.0.1.27-arm64.dmg",
+    );
+  });
+
+  it("API 限流时回退到 release 网页仍能发现新版本", async () => {
+    const fetchImpl = vi.fn(async (url) => {
+      if (url.includes("api.github.com")) {
+        return jsonResponse({}, 403);
+      }
+      if (url.endsWith("/releases/latest")) {
+        return htmlResponse("", {
+          url: "https://github.com/levil3/SpaceNotes/releases/tag/v0.1.27",
+        });
+      }
+      expect(url).toContain("/releases/expanded_assets/v0.1.27");
+      return htmlResponse(
+        '<a href="/levil3/SpaceNotes/releases/download/v0.1.27/Levil.Notes.0.1.27-arm64.dmg">dmg</a>',
+      );
+    });
+    const service = createService(fetchImpl, {
+      platform: "mac",
+      arch: "arm64",
+    });
+    const state = await service.check({ force: true });
+    expect(state.phase).toBe("available");
+    expect(state.info.version).toBe("0.1.27");
+    expect(state.info.fileName).toBe("Levil.Notes.0.1.27-arm64.dmg");
+    expect(state.info.downloadUrl).toBe(
+      "https://github.com/levil3/SpaceNotes/releases/download/v0.1.27/Levil.Notes.0.1.27-arm64.dmg",
+    );
+  });
+
+  it("API 网络异常时也回退到 release 网页", async () => {
+    const fetchImpl = vi.fn(async (url) => {
+      if (url.includes("api.github.com")) {
+        throw new Error("fetch failed");
+      }
+      if (url.endsWith("/releases/latest")) {
+        return htmlResponse("", {
+          url: "https://github.com/levil3/SpaceNotes/releases/tag/v0.1.28",
+        });
+      }
+      return htmlResponse(
+        '<a href="/levil3/SpaceNotes/releases/download/v0.1.28/Levil.Notes.0.1.28-arm64.dmg">dmg</a>',
+      );
+    });
+    const service = createService(fetchImpl, {
+      platform: "mac",
+      arch: "arm64",
+    });
+    const state = await service.check({ force: true });
+    expect(state.phase).toBe("available");
+    expect(state.info.version).toBe("0.1.28");
+  });
+
+  it("仓库没有发布版本时不回退，直接报错", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({}, 404));
+    const service = createService(fetchImpl);
+    const state = await service.check({ force: true });
+    expect(state.phase).toBe("error");
+    expect(state.error).toContain("还没有发布版本");
   });
 });
