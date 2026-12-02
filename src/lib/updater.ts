@@ -190,7 +190,16 @@ export function useUpdater({
     setDialogOpen(false);
     // macOS 的 sidecar 没有打开能力，由宿主桥打开下载好的 DMG。
     if (!result.opened && result.target) {
-      await host.openPath(result.target);
+      try {
+        await host.openPath(result.target);
+      } catch (error) {
+        // 宿主拒绝打开安装包时，把原因带回界面而不是让用户以为什么都没发生。
+        setState({
+          ...result,
+          error: error instanceof Error ? error.message : "无法打开安装包。",
+        });
+        setDialogOpen(true);
+      }
     }
   }, []);
 

@@ -2247,6 +2247,101 @@ kbd {
   background: var(--surface);
 }
 
+.pane-grid {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+}
+
+.pane-column {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.pane-column + .pane-column {
+  border-left: 1px solid var(--border);
+}
+
+.pane-cell {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.pane-cell + .pane-cell {
+  border-top: 1px solid var(--border);
+}
+
+.pane-cell.is-focused {
+  background: var(--surface);
+}
+
+.pane-header {
+  display: flex;
+  height: 27px;
+  flex: 0 0 27px;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+  padding: 0 6px 0 10px;
+  background: var(--chrome);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pane-cell.is-focused .pane-header {
+  color: var(--text);
+}
+
+.pane-header-title {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pane-close {
+  display: inline-flex;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.pane-close:hover {
+  background: var(--nav-hover);
+  color: var(--text);
+}
+
+.pane-cell > .editor-mount {
+  height: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.pane-preview-empty {
+  display: flex;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
 .welcome-panel,
 .empty-note-state {
   display: flex;

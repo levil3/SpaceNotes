@@ -82,6 +82,11 @@ interface EditorPaneProps {
   onZoom(step: -1 | 1): void;
   /** 编辑器内部失败（例如图片附件写入失败）时的可见提示。 */
   onError?(message: string): void;
+  /**
+   * Whether this instance owns the window-level Cmd/Ctrl+F find shortcut.
+   * Read-only preview panes pass false so only the focused pane opens find.
+   */
+  findEnabled?: boolean;
 }
 
 interface LinkDialogState {
@@ -144,7 +149,7 @@ function syncCodeBlockEditability(root: HTMLElement | null) {
  */
 export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
   function EditorPane(
-    { path, title, content, readOnly, onChange, onZoom, onError },
+    { path, title, content, readOnly, onChange, onZoom, onError, findEnabled = true },
     ref,
   ) {
     const rootRef = useRef<HTMLDivElement>(null);
@@ -1146,7 +1151,9 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
 
     return (
       <div className={`editor-mount ${readOnly ? "is-readonly" : ""}`}>
-        <NoteFindBar documentRef={rootRef} content={content} />
+        {findEnabled ? (
+          <NoteFindBar documentRef={rootRef} content={content} />
+        ) : null}
         {showInlineTitle ? (
           <h1 className="note-inline-title" dir="auto">
             {title}

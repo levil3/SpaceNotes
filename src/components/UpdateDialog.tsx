@@ -172,6 +172,9 @@ export function UpdateDialog({ updater }: UpdateDialogProps) {
               <div className="update-notes">
                 <ReleaseNotes notes={info.notes} />
               </div>
+              {state.error ? (
+                <div className="update-error-box">{state.error}</div>
+              ) : null}
               <p className="update-trust">
                 <ShieldCheck size={12} />
                 从 GitHub Releases 下载 · 安装前校验 SHA-256

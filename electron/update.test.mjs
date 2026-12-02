@@ -191,6 +191,39 @@ describe("UpdateService", () => {
     expect(cached.info.version).toBe("0.2.0");
   });
 
+  it("缓存版本不高于当前版本时非强制检查进入 latest", async () => {
+    for (const cachedVersion of ["0.1.25", "0.1.24"]) {
+      const fetchImpl = vi.fn(async () =>
+        jsonResponse(
+          releasePayload({
+            assets: [dmgAsset("Levil Notes Setup 0.2.0.exe")],
+          }),
+        ),
+      );
+      const service = createService(fetchImpl);
+      writeFileSync(
+        join(cacheDir, "update-check.json"),
+        JSON.stringify({
+          checkedAt: Date.now(),
+          info: {
+            version: cachedVersion,
+            notes: "",
+            publishedAt: "",
+            fileName: `Levil Notes Setup ${cachedVersion}.exe`,
+            sizeBytes: 12,
+            digest: "",
+            downloadUrl: `https://example.test/Levil Notes Setup ${cachedVersion}.exe`,
+            releaseUrl: "",
+          },
+        }),
+      );
+      const state = await service.check({ force: false });
+      expect(state.phase).toBe("latest");
+      expect(state.info).toBeNull();
+      expect(fetchImpl).not.toHaveBeenCalled();
+    }
+  });
+
   it("网络失败时进入 error 并保留原因", async () => {
     const fetchImpl = vi.fn(async () => {
       throw new Error("getaddrinfo ENOTFOUND api.github.com");

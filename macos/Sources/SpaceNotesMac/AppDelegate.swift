@@ -814,12 +814,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             keyEquivalent: "f"
         ).keyEquivalentModifierMask = [.command, .control]
 
+        let splitRightItem = NSMenuItem(
+            title: "向右分栏",
+            action: #selector(splitPaneRight),
+            keyEquivalent: "d"
+        )
+        splitRightItem.target = self
+        viewMenu.addItem(splitRightItem)
+        let splitDownItem = NSMenuItem(
+            title: "向下分栏",
+            action: #selector(splitPaneDown),
+            keyEquivalent: "D"
+        )
+        splitDownItem.keyEquivalentModifierMask = [.command, .shift]
+        splitDownItem.target = self
+        viewMenu.addItem(splitDownItem)
+
         let windowItem = NSMenuItem()
         mainMenu.addItem(windowItem)
         let windowMenu = NSMenu(title: "窗口")
         windowItem.submenu = windowMenu
         let closeTabItem = NSMenuItem(
-            title: "关闭标签页",
+            title: "关闭分栏或标签页",
             action: #selector(closeActiveTabOrWindow),
             keyEquivalent: "w"
         )
@@ -858,6 +874,19 @@ extension AppDelegate: NSWindowDelegate {
         appendDiagnostic("window-closed-app-persisted")
         appendDiagnostic(
             "window-closed-webview-retained=\(webView != nil)"
+        )
+    }
+
+    /// Cmd+D / Cmd+Shift+D ask the renderer to split the focused pane.
+    @objc private func splitPaneRight() {
+        webView?.evaluateJavaScript(
+            "window.__levilNotesSplitPane?.('row')"
+        )
+    }
+
+    @objc private func splitPaneDown() {
+        webView?.evaluateJavaScript(
+            "window.__levilNotesSplitPane?.('column')"
         )
     }
 

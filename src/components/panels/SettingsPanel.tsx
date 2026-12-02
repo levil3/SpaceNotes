@@ -168,11 +168,15 @@ export function SettingsPanel({
         : update.phase === "ready"
           ? `${update.info?.version ?? ""} 已下载，待安装`
           : update.phase === "available"
-            ? `有新版本 ${update.info?.version ?? ""}`
+            ? update.error
+              ? `新版本 ${update.info?.version ?? ""} 下载失败：${update.error}`
+              : `有新版本 ${update.info?.version ?? ""}`
             : update.phase === "latest"
               ? "已是最新版本"
               : update.phase === "error"
-                ? "检查更新失败"
+                ? update.error
+                  ? `检查更新失败：${update.error}`
+                  : "检查更新失败"
                 : "检查更新，获取最新版本与修复。";
   const updateStateTone =
     updater.skipped || update.phase === "idle"

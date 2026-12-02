@@ -235,7 +235,10 @@ class UpdateService {
         cached &&
         this.now() - Number(cached.checkedAt || 0) < CHECK_CACHE_TTL_MS
       ) {
-        if (cached.info) {
+        if (
+          cached.info &&
+          compareVersions(cached.info.version, this.currentVersion) > 0
+        ) {
           return this.setState({
             phase: "available",
             info: cached.info,

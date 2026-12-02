@@ -300,5 +300,7 @@ declare global {
     __levilNotesHostFlushSave?: () => Promise<void>;
     /** Set by the renderer; the native window menu uses it for Cmd+W. */
     __levilNotesCloseActiveTab?: () => boolean;
+    /** Set by the renderer; the native window menu uses it for split panes. */
+    __levilNotesSplitPane?: (direction: "row" | "column") => void;
   }
 }

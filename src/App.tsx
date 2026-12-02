@@ -4,6 +4,7 @@ import {
   ArrowRight,
   BookOpen,
   ChevronRight,
+  Columns2,
   Copy,
   EyeOff,
   FilePlus2,
@@ -16,6 +17,7 @@ import {
   Pencil,
   RotateCcw,
   RotateCw,
+  Rows2,
   Trash2,
   X,
 } from "lucide-react";
@@ -36,6 +38,7 @@ import { EditorPane, type EditorHandle } from "./components/EditorPane";
 import dogMark from "../resources/icon.svg";
 import { GitIgnoreDialog } from "./components/GitIgnoreDialog";
 import { ModalDialog } from "./components/ModalDialog";
+import { PanePreview } from "./components/PanePreview";
 import { TopBar } from "./components/TopBar";
 import { BacklinksPanel } from "./components/panels/BacklinksPanel";
 import { FilePanel } from "./components/panels/FilePanel";
@@ -56,6 +59,19 @@ import {
 } from "./lib/paths";
 import { adjustEditorFontSize } from "./lib/editorZoom";
 import { planExternalReload } from "./lib/externalReload";
+import {
+  addColumnAfterFocused,
+  addPaneInFocusedColumn,
+  countPanes,
+  ensurePane,
+  findPane,
+  remapPanePaths,
+  removePane,
+  removePanesWhere,
+  setPanePath,
+  type PaneColumn,
+  type SplitDirection,
+} from "./lib/splitLayout";
 import { useUpdater } from "./lib/updater";
 import type { FileTreeSelectionItem } from "./lib/fileSelection";
 import {
@@ -142,6 +158,15 @@ function isEditableTarget(target: EventTarget | null) {
   );
 }
 
+/** True only for real form fields, not the rich-text editor surface. */
+function isPlainInputTarget(target: EventTarget | null) {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+
 function basename(relativePath: string) {
   return entryName(relativePath).replace(/\.md$/i, "");
 }
@@ -196,6 +221,15 @@ export default function App() {
   const [editorModes, setEditorModes] = useState<Record<string, EditorMode>>(
     {},
   );
+  // Split editor panes: columns lay out left-to-right (Cmd/Ctrl+D) and panes
+  // stack top-to-bottom inside a column (Cmd/Ctrl+Shift+D). Only the focused
+  // pane is the live editor; the others are read-only previews.
+  const [paneColumns, setPaneColumns] = useState<PaneColumn[]>([
+    { id: "column-1", panes: [{ id: "pane-1", path: "" }] },
+  ]);
+  const [focusedPaneId, setFocusedPaneId] = useState("pane-1");
+  // Bumped after a save so read-only previews reread their file from disk.
+  const [paneRevision, setPaneRevision] = useState(0);
 
   const editorRef = useRef<EditorHandle>(null);
   const editorMenuRef = useRef<HTMLDivElement>(null);
@@ -237,6 +271,16 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   // Orders concurrent vault switches requested by tab clicks / history.
   const vaultSwitchRequestRef = useRef(0);
+  const paneColumnsRef = useRef<PaneColumn[]>(paneColumns);
+  const focusedPaneIdRef = useRef(focusedPaneId);
+  const paneIdCounterRef = useRef(1);
+  const columnIdCounterRef = useRef(1);
+  const splitPaneRef = useRef<(direction: SplitDirection) => Promise<void>>(
+    async () => {},
+  );
+  const closePaneRef = useRef<(paneId: string) => Promise<boolean>>(
+    async () => false,
+  );
 
   activePathRef.current = activePath;
   activeContentRef.current = activeContent;
@@ -244,6 +288,8 @@ export default function App() {
   tabsRef.current = tabs;
   historyTrailRef.current = historyTrail;
   historyIndexRef.current = historyIndex;
+  paneColumnsRef.current = paneColumns;
+  focusedPaneIdRef.current = focusedPaneId;
 
   const showToast = useCallback((message: string) => {
     // A newer message must not be cut short by the timer of an older one.
@@ -421,6 +467,16 @@ export default function App() {
             return next;
           });
         }
+        // Panes describe paths of the vault that just stopped being open, so the
+        // layout collapses back to a single empty pane.
+        const resetColumn: PaneColumn = {
+          id: `column-${++columnIdCounterRef.current}`,
+          panes: [{ id: `pane-${++paneIdCounterRef.current}`, path: "" }],
+        };
+        paneColumnsRef.current = [resetColumn];
+        focusedPaneIdRef.current = resetColumn.panes[0].id;
+        setPaneColumns([resetColumn]);
+        setFocusedPaneId(resetColumn.panes[0].id);
       } else {
         if (
           activePathChanged &&
@@ -441,6 +497,24 @@ export default function App() {
             }
             return next;
           });
+          const discarded = new Set(transition.discardedPaths);
+          const pruned = removePanesWhere(
+            paneColumnsRef.current,
+            (pane) => discarded.has(pane.path),
+          );
+          if (pruned.removedIds.length > 0) {
+            const ensured = ensurePane(pruned.columns, {
+              id: `column-${++columnIdCounterRef.current}`,
+              panes: [{ id: `pane-${++paneIdCounterRef.current}`, path: "" }],
+            });
+            paneColumnsRef.current = ensured;
+            setPaneColumns(ensured);
+            if (pruned.removedIds.includes(focusedPaneIdRef.current)) {
+              const nextFocus = ensured[0].panes[0];
+              focusedPaneIdRef.current = nextFocus.id;
+              setFocusedPaneId(nextFocus.id);
+            }
+          }
         }
       }
 
@@ -911,6 +985,7 @@ export default function App() {
           };
         }
         setSaveState("saved");
+        setPaneRevision((current) => current + 1);
       }
       await refreshGit();
     } catch (error) {
@@ -918,6 +993,181 @@ export default function App() {
       showToast(String(error instanceof Error ? error.message : error));
     }
   }, [refreshGit, showToast]);
+
+  const clearFocusedNote = useCallback(() => {
+    cancelPendingSave();
+    loadedNoteRef.current = null;
+    activePathRef.current = "";
+    activeContentRef.current = "";
+    setActivePath("");
+    setActiveContent("");
+    setActiveView({ kind: "note" });
+    setSaveState("saved");
+  }, [cancelPendingSave]);
+
+  const splitPane = useCallback(
+    async (direction: SplitDirection) => {
+      if (activeView.kind !== "note") {
+        showToast("请先切回笔记视图再分栏。");
+        return;
+      }
+      const path = activePathRef.current;
+      if (!path) {
+        showToast("请先打开一篇笔记再分栏。");
+        return;
+      }
+      await flushPendingSave();
+      const newPaneId = `pane-${++paneIdCounterRef.current}`;
+      const nextColumns =
+        direction === "row"
+          ? addColumnAfterFocused(
+              paneColumnsRef.current,
+              focusedPaneIdRef.current,
+              {
+                id: `column-${++columnIdCounterRef.current}`,
+                panes: [{ id: newPaneId, path }],
+              },
+            )
+          : addPaneInFocusedColumn(
+              paneColumnsRef.current,
+              focusedPaneIdRef.current,
+              { id: newPaneId, path },
+            );
+      paneColumnsRef.current = nextColumns;
+      focusedPaneIdRef.current = newPaneId;
+      setPaneColumns(nextColumns);
+      setFocusedPaneId(newPaneId);
+    },
+    [activeView.kind, flushPendingSave, showToast],
+  );
+
+  /** Makes a pane the live editor, loading its note into the shared editor. */
+  const focusPane = useCallback(
+    async (paneId: string) => {
+      if (paneId === focusedPaneIdRef.current) {
+        return;
+      }
+      const target = findPane(paneColumnsRef.current, paneId);
+      if (!target) {
+        return;
+      }
+      await flushPendingSave();
+      focusedPaneIdRef.current = paneId;
+      setFocusedPaneId(paneId);
+      const path = target.pane.path;
+      if (!path) {
+        clearFocusedNote();
+        return;
+      }
+      if (path !== activePathRef.current) {
+        await openNote(path);
+      }
+    },
+    [clearFocusedNote, flushPendingSave, openNote],
+  );
+
+  /** Removes one split pane. Returns false when it was the last pane. */
+  const closePane = useCallback(
+    async (paneId: string): Promise<boolean> => {
+      if (countPanes(paneColumnsRef.current) <= 1) {
+        return false;
+      }
+      const wasFocused = paneId === focusedPaneIdRef.current;
+      if (wasFocused) {
+        await flushPendingSave();
+      }
+      const removed = removePane(paneColumnsRef.current, paneId);
+      const ensured = ensurePane(removed.columns, {
+        id: `column-${++columnIdCounterRef.current}`,
+        panes: [{ id: `pane-${++paneIdCounterRef.current}`, path: "" }],
+      });
+      paneColumnsRef.current = ensured;
+      setPaneColumns(ensured);
+      if (!wasFocused) {
+        return true;
+      }
+      const nextFocusId =
+        removed.nextPaneId ?? ensured[0]?.panes[0]?.id ?? "";
+      const nextPane = nextFocusId
+        ? findPane(ensured, nextFocusId)?.pane
+        : null;
+      focusedPaneIdRef.current = nextFocusId;
+      setFocusedPaneId(nextFocusId);
+      const path = nextPane?.path ?? "";
+      if (!path) {
+        clearFocusedNote();
+      } else if (path !== activePathRef.current) {
+        await openNote(path);
+      }
+      return true;
+    },
+    [clearFocusedNote, flushPendingSave, openNote],
+  );
+
+  /** Cmd/Ctrl+W target: close the focused split first, else the active tab. */
+  const closeFocusedPaneOrTab = useCallback(async () => {
+    if (countPanes(paneColumnsRef.current) > 1) {
+      return closePane(focusedPaneIdRef.current);
+    }
+    const path = activePathRef.current;
+    if (!path) {
+      return false;
+    }
+    await closeTabRef.current(tabKey(vaultPathRef.current, path));
+    return true;
+  }, [closePane]);
+
+  splitPaneRef.current = splitPane;
+  closePaneRef.current = closePane;
+
+  const applyPaneColumns = useCallback((next: PaneColumn[]) => {
+    paneColumnsRef.current = next;
+    setPaneColumns(next);
+  }, []);
+
+  /**
+   * Drops panes whose document no longer exists (tab closed, note deleted or
+   * folder trashed) and keeps the focus on a surviving pane.
+   */
+  const prunePanesForPaths = useCallback(
+    (matches: (path: string) => boolean) => {
+      const pruned = removePanesWhere(paneColumnsRef.current, (pane) =>
+        matches(pane.path),
+      );
+      if (pruned.removedIds.length === 0) {
+        return;
+      }
+      const ensured = ensurePane(pruned.columns, {
+        id: `column-${++columnIdCounterRef.current}`,
+        panes: [{ id: `pane-${++paneIdCounterRef.current}`, path: "" }],
+      });
+      applyPaneColumns(ensured);
+      if (!findPane(ensured, focusedPaneIdRef.current)) {
+        const first = ensured[0].panes[0];
+        focusedPaneIdRef.current = first.id;
+        setFocusedPaneId(first.id);
+      }
+    },
+    [applyPaneColumns],
+  );
+
+  // The focused pane always mirrors the live editor's document.
+  useEffect(() => {
+    if (activeView.kind !== "note" || !activePath) {
+      return;
+    }
+    setPaneColumns((current) => {
+      const next = setPanePath(
+        current,
+        focusedPaneIdRef.current,
+        activePath,
+      );
+      if (next !== current) {
+        paneColumnsRef.current = next;
+      }
+      return next;
+    });
+  }, [activePath, activeView.kind]);
 
   // The macOS host flushes unsaved edits before it replaces the vault for a
   // Finder double-click. This is the only moment the renderer can still write
@@ -1076,6 +1326,16 @@ export default function App() {
         // belongs to the sidebar toggle instead of being swallowed.
         Boolean(event.target.closest(".editor-mount:not(.is-readonly)"));
 
+      if (event.key.toLowerCase() === "d" && !event.altKey) {
+        if (isPlainInputTarget(event.target)) {
+          return;
+        }
+        // Cmd/Ctrl+D splits right, Cmd/Ctrl+Shift+D splits downward (Ghostty).
+        event.preventDefault();
+        void splitPaneRef.current(event.shiftKey ? "column" : "row");
+        return;
+      }
+
       if (event.key.toLowerCase() === "b") {
         // Let Milkdown's Mod-b command format the note instead of toggling
         // the workspace sidebar while the editor owns keyboard focus.
@@ -1117,13 +1377,12 @@ export default function App() {
       } else if (
         event.key.toLowerCase() === "w" &&
         !event.shiftKey &&
-        !isEditableTarget(event.target) &&
-        activePathRef.current
+        !isPlainInputTarget(event.target)
       ) {
+        // Close the focused split pane first; the last pane falls back to
+        // closing the active tab (Ghostty's Cmd/Ctrl+W behaviour).
         event.preventDefault();
-        void closeTabRef.current(
-          tabKey(vaultPathRef.current, activePathRef.current),
-        );
+        void closeFocusedPaneOrTab();
       }
     };
 
@@ -1131,6 +1390,7 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     activeView.kind,
+    closeFocusedPaneOrTab,
     contextMenu,
     dialog,
     editorMenuOpen,
@@ -1195,6 +1455,7 @@ export default function App() {
   const activeEditorMode: EditorMode = activeTabKey
     ? editorModes[activeTabKey] || DEFAULT_EDITOR_MODE
     : DEFAULT_EDITOR_MODE;
+  const paneCount = countPanes(paneColumns);
   const fileTree = useMemo(
     () => buildFileTree(vault?.files || [], vault?.directories || []),
     [vault?.directories, vault?.files],
@@ -1297,6 +1558,11 @@ export default function App() {
           return next;
         });
         remapHistoryPath(vaultPath, dialog.path, result.path);
+        applyPaneColumns(
+          remapPanePaths(paneColumnsRef.current, (path) =>
+            path === dialog.path ? result.path : path,
+          ),
+        );
         if (loadedNoteRef.current?.path === dialog.path) {
           loadedNoteRef.current = {
             ...loadedNoteRef.current,
@@ -1355,6 +1621,9 @@ export default function App() {
               : entry,
           ),
         );
+        applyPaneColumns(
+          remapPanePaths(paneColumnsRef.current, remapPath),
+        );
         const nextActivePath = remapPath(activePath);
         cancelPendingSave();
         activePathRef.current = nextActivePath;
@@ -1393,6 +1662,17 @@ export default function App() {
           setActivePath("");
           setActiveContent("");
           setActiveView({ kind: "note" });
+        }
+        prunePanesForPaths((path) => path === dialog.path);
+        const focusedAfterDelete = findPane(
+          paneColumnsRef.current,
+          focusedPaneIdRef.current,
+        )?.pane;
+        if (
+          focusedAfterDelete?.path &&
+          focusedAfterDelete.path !== activePathRef.current
+        ) {
+          await openNote(focusedAfterDelete.path);
         }
         const snapshot = await window.levilNotes.getVaultSnapshot();
         if (snapshot) {
@@ -1447,6 +1727,17 @@ export default function App() {
           setActivePath("");
           setActiveContent("");
           setActiveView({ kind: "note" });
+        }
+        prunePanesForPaths(belongsToDeletedFolder);
+        const focusedAfterFolderDelete = findPane(
+          paneColumnsRef.current,
+          focusedPaneIdRef.current,
+        )?.pane;
+        if (
+          focusedAfterFolderDelete?.path &&
+          focusedAfterFolderDelete.path !== activePathRef.current
+        ) {
+          await openNote(focusedAfterFolderDelete.path);
         }
         const snapshot = await window.levilNotes.getVaultSnapshot();
         if (snapshot) {
@@ -1505,6 +1796,9 @@ export default function App() {
       delete next[key];
       return next;
     });
+    if (tab.vaultPath === vaultPathRef.current) {
+      prunePanesForPaths((path) => path === tab.path);
+    }
     if (!isActive) {
       return;
     }
@@ -1530,9 +1824,13 @@ export default function App() {
   closeTabRef.current = closeTab;
 
   useEffect(() => {
-    // Cmd+W (macOS menu) and Ctrl+W (Electron) close the active tab instead of
-    // throwing the whole window away.
+    // Cmd+W (macOS menu) and Ctrl+W (Electron) close the focused split pane,
+    // and only the last pane falls back to closing the active tab.
     window.__levilNotesCloseActiveTab = () => {
+      if (countPanes(paneColumnsRef.current) > 1) {
+        void closePaneRef.current(focusedPaneIdRef.current);
+        return true;
+      }
       const path = activePathRef.current;
       if (!path) {
         return false;
@@ -1540,8 +1838,12 @@ export default function App() {
       void closeTabRef.current(tabKey(vaultPathRef.current, path));
       return true;
     };
+    window.__levilNotesSplitPane = (direction) => {
+      void splitPaneRef.current(direction === "column" ? "column" : "row");
+    };
     return () => {
       delete window.__levilNotesCloseActiveTab;
+      delete window.__levilNotesSplitPane;
     };
   }, []);
 
@@ -2098,11 +2400,41 @@ export default function App() {
                     disabled={!activePath}
                     onClick={() => {
                       setEditorMenuOpen(false);
-                      void closeTab(tabKey(currentVaultPath, activePath));
+                      void splitPane("row");
+                    }}
+                  >
+                    <Columns2 size={14} />
+                    <span>向右分栏</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={!activePath}
+                    onClick={() => {
+                      setEditorMenuOpen(false);
+                      void splitPane("column");
+                    }}
+                  >
+                    <Rows2 size={14} />
+                    <span>向下分栏</span>
+                  </button>
+                  <div
+                    className="editor-toolbar-menu-separator"
+                    role="separator"
+                  />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={!activePath && paneCount <= 1}
+                    onClick={() => {
+                      setEditorMenuOpen(false);
+                      void closeFocusedPaneOrTab();
                     }}
                   >
                     <X size={14} />
-                    <span>关闭当前标签</span>
+                    <span>
+                      {paneCount > 1 ? "关闭当前分栏" : "关闭当前标签"}
+                    </span>
                   </button>
                 </div>
               ) : null}
@@ -2159,44 +2491,115 @@ export default function App() {
                 mode="commit"
                 onBack={() => setActiveView({ kind: "note" })}
               />
-            ) : activePath ? (
-              <EditorPane
-                ref={editorRef}
-                key={activeTabKey || activePath}
-                path={activePath}
-                title={activeTitle}
-                content={activeContent}
-                onChange={(markdown) =>
-                  handleEditorChange(activePath, markdown)
-                }
-                readOnly={activeEditorMode === "read"}
-                onError={showToast}
-                onZoom={(step) =>
-                  setSettings((current) => {
-                    // Ctrl+wheel is a document-level zoom gesture and shares
-                    // the persisted font-size setting with the settings panel.
-                    const editorFontSize = adjustEditorFontSize(
-                      current.editorFontSize,
-                      step,
-                    );
-                    return editorFontSize === current.editorFontSize
-                      ? current
-                      : { ...current, editorFontSize };
-                  })
-                }
-              />
             ) : (
-              <div className="empty-note-state">
-                <FilePenLine size={28} />
-                <h2>选择一篇笔记开始编辑</h2>
-                <p>从左侧文件列表打开笔记，或者新建一篇 Markdown。</p>
-                <button
-                  type="button"
-                  className="secondary-action"
-                  onClick={startNewNote}
-                >
-                  新建笔记
-                </button>
+              <div className="pane-grid">
+                {paneColumns.map((column) => (
+                  <div className="pane-column" key={column.id}>
+                    {column.panes.map((pane) => {
+                      const isFocused = pane.id === focusedPaneId;
+                      const paneTab = pane.path
+                        ? tabs.find(
+                            (tab) =>
+                              tab.vaultPath === currentVaultPath &&
+                              tab.path === pane.path,
+                          )
+                        : undefined;
+                      const paneTitle = pane.path
+                        ? paneTab?.title || basename(pane.path)
+                        : "空分栏";
+                      return (
+                        <div
+                          className={`pane-cell ${
+                            isFocused ? "is-focused" : ""
+                          }`}
+                          key={pane.id}
+                          onMouseDown={() => {
+                            if (!isFocused) {
+                              void focusPane(pane.id);
+                            }
+                          }}
+                        >
+                          {paneCount > 1 ? (
+                            <div className="pane-header">
+                              <span
+                                className="pane-header-title"
+                                title={pane.path || undefined}
+                              >
+                                {paneTitle}
+                              </span>
+                              <button
+                                type="button"
+                                className="pane-close"
+                                title="关闭分栏 (Ctrl/Cmd+W)"
+                                aria-label="关闭分栏"
+                                onMouseDown={(event) =>
+                                  event.stopPropagation()
+                                }
+                                onClick={() => void closePane(pane.id)}
+                              >
+                                <X size={13} />
+                              </button>
+                            </div>
+                          ) : null}
+                          {isFocused ? (
+                            activePath ? (
+                              <EditorPane
+                                ref={editorRef}
+                                key={activeTabKey || activePath}
+                                path={activePath}
+                                title={activeTitle}
+                                content={activeContent}
+                                onChange={(markdown) =>
+                                  handleEditorChange(activePath, markdown)
+                                }
+                                readOnly={activeEditorMode === "read"}
+                                onError={showToast}
+                                onZoom={(step) =>
+                                  setSettings((current) => {
+                                    // Ctrl+wheel is a document-level zoom
+                                    // gesture and shares the persisted
+                                    // font-size setting with the panel.
+                                    const editorFontSize =
+                                      adjustEditorFontSize(
+                                        current.editorFontSize,
+                                        step,
+                                      );
+                                    return editorFontSize ===
+                                      current.editorFontSize
+                                      ? current
+                                      : { ...current, editorFontSize };
+                                  })
+                                }
+                              />
+                            ) : (
+                              <div className="empty-note-state">
+                                <FilePenLine size={28} />
+                                <h2>选择一篇笔记开始编辑</h2>
+                                <p>
+                                  从左侧文件列表打开笔记，或者新建一篇
+                                  Markdown。
+                                </p>
+                                <button
+                                  type="button"
+                                  className="secondary-action"
+                                  onClick={startNewNote}
+                                >
+                                  新建笔记
+                                </button>
+                              </div>
+                            )
+                          ) : (
+                            <PanePreview
+                              path={pane.path}
+                              title={paneTitle}
+                              revision={paneRevision + vaultRevision}
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
               </div>
             )}
           </section>
