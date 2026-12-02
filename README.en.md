@@ -157,6 +157,10 @@ manifest for its own architecture. The `Build macOS DMG` workflow builds the
 arm64 and x64 DMGs on an arm64 runner, then mounts the x64 DMG on an Intel
 runner to verify the architecture and start the slice.
 
+Follow the checklist in [RELEASING.md](RELEASING.md) before every release:
+sync the version in all four manifests, run local checks, respect the release
+gate, and verify the published assets.
+
 ## Data and permissions
 
 - Notes always remain in the local folder you select.

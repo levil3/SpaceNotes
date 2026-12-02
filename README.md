@@ -150,6 +150,9 @@ SHA-256 与对应架构的 Mach-O 清单。`Build macOS DMG` 工作流在 arm64 
 构建 arm64 与 x64 两枚 DMG，并在 Intel runner 挂载 x64 DMG、校验架构并实际
 启动切片。
 
+发版前请按 [RELEASING.md](RELEASING.md) 的检查清单执行：版本号四处同步、
+本地测试与构建、发布门禁、发布后核对。
+
 ## 数据与权限
 
 - 笔记始终保存在你选择的本地文件夹中。
