@@ -789,8 +789,7 @@ kbd {
  * black text, 24px content inset, and a 17px nested guide.
  */
 .tree-row {
-  position: relative;
-  display: flex;
+  position: relative;  display: flex;
   width: 100%;
   align-items: center;
   border-radius: 4px;
@@ -2282,6 +2281,17 @@ kbd {
   background: var(--surface);
 }
 
+.pane-cell.is-drop-target::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  border: 2px dashed var(--accent);
+  border-radius: 2px;
+  background: var(--accent-soft);
+  pointer-events: none;
+}
+
 .pane-header {
   display: flex;
   height: 27px;
@@ -3569,6 +3579,24 @@ kbd {
   color: var(--text);
   font-size: 11px;
   line-height: 1.55;
+}
+
+.note-drag-ghost {
+  position: fixed;
+  z-index: 120;
+  max-width: 260px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+  border-radius: 5px;
+  background: var(--accent);
+  box-shadow: var(--shadow);
+  padding: 4px 10px;
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 .context-menu {

@@ -20,6 +20,11 @@ interface FilePanelProps {
   filterFocusRequest: number;
   onCreateNote(): void;
   onOpenNote(path: string): void;
+  onBeginNoteDrag?(
+    event: { button: number; clientX: number; clientY: number },
+    path: string,
+    label: string,
+  ): void;
   onContextMenu(
     path: string,
     kind: "file" | "folder",
@@ -36,6 +41,7 @@ export function FilePanel({
   filterFocusRequest,
   onCreateNote,
   onOpenNote,
+  onBeginNoteDrag,
   onContextMenu,
 }: FilePanelProps) {
   const [filter, setFilter] = useState("");
@@ -288,6 +294,9 @@ export function FilePanel({
         }
         title={node.path}
         aria-selected={selectedPaths.has(node.path)}
+        onPointerDown={(event) =>
+          onBeginNoteDrag?.(event, node.path, node.name)
+        }
         onClick={(event) => {
           if (selectRow(node.path, event)) {
             onOpenNote(node.path);

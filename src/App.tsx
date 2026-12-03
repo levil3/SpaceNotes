@@ -34,11 +34,11 @@ import {
   type ContextMenuGroup,
 } from "./components/ContextMenu";
 import { DiffViewer } from "./components/DiffViewer";
-import { EditorPane, type EditorHandle } from "./components/EditorPane";
+import type { EditorHandle } from "./components/EditorPane";
 import dogMark from "../resources/icon.svg";
 import { GitIgnoreDialog } from "./components/GitIgnoreDialog";
 import { ModalDialog } from "./components/ModalDialog";
-import { PanePreview } from "./components/PanePreview";
+import { PaneEditor } from "./components/PaneEditor";
 import { TopBar } from "./components/TopBar";
 import { BacklinksPanel } from "./components/panels/BacklinksPanel";
 import { FilePanel } from "./components/panels/FilePanel";
@@ -228,6 +228,14 @@ export default function App() {
     { id: "column-1", panes: [{ id: "pane-1", path: "" }] },
   ]);
   const [focusedPaneId, setFocusedPaneId] = useState("pane-1");
+  // Pane highlighted while a sidebar file is dragged over it.
+  const [dragOverPaneId, setDragOverPaneId] = useState<string | null>(null);
+  // Floating label shown while pointer-dragging a sidebar file.
+  const [pointerDrag, setPointerDrag] = useState<{
+    label: string;
+    x: number;
+    y: number;
+  } | null>(null);
   // Bumped after a save so read-only previews reread their file from disk.
   const [paneRevision, setPaneRevision] = useState(0);
 
@@ -273,6 +281,22 @@ export default function App() {
   const vaultSwitchRequestRef = useRef(0);
   const paneColumnsRef = useRef<PaneColumn[]>(paneColumns);
   const focusedPaneIdRef = useRef(focusedPaneId);
+  // Latest text per note path, so focusing/leaving a pane paints instantly
+  // instead of waiting for a disk read (the old flash between panes).
+  const noteContentCacheRef = useRef<Map<string, string>>(new Map());
+  // Pointer drag for sidebar files (tabs are excluded: they live in the macOS
+  // titlebar drag strip, where dragging moves the window instead).
+  const pointerDragRef = useRef<{
+    path: string;
+    label: string;
+    startX: number;
+    startY: number;
+    active: boolean;
+  } | null>(null);
+  const dropNoteIntoPaneRef = useRef<(paneId: string, path: string) => void>(
+    () => {},
+  );
+  const suppressClickUntilRef = useRef(0);
   const paneIdCounterRef = useRef(1);
   const columnIdCounterRef = useRef(1);
   const splitPaneRef = useRef<(direction: SplitDirection) => Promise<void>>(
@@ -646,6 +670,7 @@ export default function App() {
         activePathRef.current = path;
         setActivePath(path);
         setActiveContent(document.content);
+        noteContentCacheRef.current.set(path, document.content);
         loadedNoteRef.current = note
           ? { path, modifiedAt: note.modifiedAt }
           : null;
@@ -846,6 +871,7 @@ export default function App() {
         }
         editorRef.current?.loadExternalContent(document.content);
         setActiveContent(document.content);
+        noteContentCacheRef.current.set(path, document.content);
         loadedNoteRef.current = { path, modifiedAt };
         setSaveState("saved");
       } catch {
@@ -1041,6 +1067,49 @@ export default function App() {
     [activeView.kind, flushPendingSave, showToast],
   );
 
+  /**
+   * Switches the shared editor to a note we already have in memory. Avoids the
+   * async snapshot + disk read that used to flash old/blank content when
+   * clicking between panes.
+   */
+  const activateNoteFromCache = useCallback(
+    (path: string): boolean => {
+      const cached = noteContentCacheRef.current.get(path);
+      if (cached === undefined) {
+        return false;
+      }
+      const vaultPath = vaultPathRef.current;
+      const file = vaultSnapshotRef.current?.files.find(
+        (entry) => entry.path === path,
+      );
+      activePathRef.current = path;
+      activeContentRef.current = cached;
+      setActivePath(path);
+      setActiveContent(cached);
+      loadedNoteRef.current = file
+        ? { path, modifiedAt: file.modifiedAt }
+        : null;
+      setActiveView({ kind: "note" });
+      setSaveState("saved");
+      const clipped = historyTrailRef.current.slice(
+        0,
+        historyIndexRef.current + 1,
+      );
+      const last = clipped[clipped.length - 1];
+      const nextTrail =
+        last && last.path === path && last.vaultPath === vaultPath
+          ? clipped
+          : [...clipped, { path, vaultPath }];
+      historyTrailRef.current = nextTrail;
+      historyIndexRef.current = nextTrail.length - 1;
+      setHistoryTrail(nextTrail);
+      setHistoryIndex(nextTrail.length - 1);
+      void refreshVaultMetadata(path);
+      return true;
+    },
+    [refreshVaultMetadata],
+  );
+
   /** Makes a pane the live editor, loading its note into the shared editor. */
   const focusPane = useCallback(
     async (paneId: string) => {
@@ -1052,18 +1121,38 @@ export default function App() {
         return;
       }
       await flushPendingSave();
-      focusedPaneIdRef.current = paneId;
-      setFocusedPaneId(paneId);
       const path = target.pane.path;
       if (!path) {
+        focusedPaneIdRef.current = paneId;
+        setFocusedPaneId(paneId);
         clearFocusedNote();
         return;
       }
+      const tabOpen = tabsRef.current.some(
+        (tab) =>
+          tab.vaultPath === vaultPathRef.current && tab.path === path,
+      );
+      if (
+        path !== activePathRef.current &&
+        tabOpen &&
+        activateNoteFromCache(path)
+      ) {
+        focusedPaneIdRef.current = paneId;
+        setFocusedPaneId(paneId);
+        return;
+      }
+      focusedPaneIdRef.current = paneId;
+      setFocusedPaneId(paneId);
       if (path !== activePathRef.current) {
         await openNote(path);
       }
     },
-    [clearFocusedNote, flushPendingSave, openNote],
+    [
+      activateNoteFromCache,
+      clearFocusedNote,
+      flushPendingSave,
+      openNote,
+    ],
   );
 
   /** Removes one split pane. Returns false when it was the last pane. */
@@ -1091,17 +1180,39 @@ export default function App() {
       const nextPane = nextFocusId
         ? findPane(ensured, nextFocusId)?.pane
         : null;
-      focusedPaneIdRef.current = nextFocusId;
-      setFocusedPaneId(nextFocusId);
       const path = nextPane?.path ?? "";
       if (!path) {
+        focusedPaneIdRef.current = nextFocusId;
+        setFocusedPaneId(nextFocusId);
         clearFocusedNote();
-      } else if (path !== activePathRef.current) {
+        return true;
+      }
+      const tabOpen = tabsRef.current.some(
+        (tab) =>
+          tab.vaultPath === vaultPathRef.current && tab.path === path,
+      );
+      if (
+        path !== activePathRef.current &&
+        tabOpen &&
+        activateNoteFromCache(path)
+      ) {
+        focusedPaneIdRef.current = nextFocusId;
+        setFocusedPaneId(nextFocusId);
+        return true;
+      }
+      focusedPaneIdRef.current = nextFocusId;
+      setFocusedPaneId(nextFocusId);
+      if (path !== activePathRef.current) {
         await openNote(path);
       }
       return true;
     },
-    [clearFocusedNote, flushPendingSave, openNote],
+    [
+      activateNoteFromCache,
+      clearFocusedNote,
+      flushPendingSave,
+      openNote,
+    ],
   );
 
   /** Cmd/Ctrl+W target: close the focused split first, else the active tab. */
@@ -1116,6 +1227,124 @@ export default function App() {
     await closeTabRef.current(tabKey(vaultPathRef.current, path));
     return true;
   }, [closePane]);
+
+  /** Drops a sidebar file into a pane; the focused pane loads it live. */
+  const dropFileIntoPane = useCallback(
+    async (paneId: string, path: string) => {
+      if (!path || !findPane(paneColumnsRef.current, paneId)) {
+        return;
+      }
+      if (paneId === focusedPaneIdRef.current) {
+        if (path !== activePathRef.current) {
+          await flushPendingSave();
+          await openNote(path);
+        }
+        return;
+      }
+      const next = setPanePath(paneColumnsRef.current, paneId, path);
+      paneColumnsRef.current = next;
+      setPaneColumns(next);
+      await focusPane(paneId);
+    },
+    [flushPendingSave, focusPane, openNote],
+  );
+
+  dropNoteIntoPaneRef.current = (paneId, path) => {
+    void dropFileIntoPane(paneId, path);
+  };
+
+  const beginFileDrag = (
+    event: { button: number; clientX: number; clientY: number },
+    path: string,
+    label: string,
+  ) => {
+    if (event.button !== 0) {
+      return;
+    }
+    pointerDragRef.current = {
+      path,
+      label,
+      startX: event.clientX,
+      startY: event.clientY,
+      active: false,
+    };
+  };
+
+  // Pointer-based drag so the sidebar file can be dropped on a split pane.
+  // Pointer events work in WKWebView, unlike HTML5 DnD from non-link elements.
+  useEffect(() => {
+    const paneAt = (x: number, y: number) => {
+      const element = document.elementFromPoint(x, y);
+      const cell =
+        element instanceof Element
+          ? element.closest<HTMLElement>(".pane-cell")
+          : null;
+      return cell?.dataset.paneId ?? null;
+    };
+
+    const onMove = (event: PointerEvent) => {
+      const drag = pointerDragRef.current;
+      if (!drag) {
+        return;
+      }
+      if (!drag.active) {
+        if (
+          Math.hypot(
+            event.clientX - drag.startX,
+            event.clientY - drag.startY,
+          ) < 6
+        ) {
+          return;
+        }
+        drag.active = true;
+      }
+      event.preventDefault();
+      setPointerDrag({
+        label: drag.label,
+        x: event.clientX,
+        y: event.clientY,
+      });
+      setDragOverPaneId(paneAt(event.clientX, event.clientY));
+    };
+
+    const finish = (event: PointerEvent) => {
+      const drag = pointerDragRef.current;
+      if (!drag) {
+        return;
+      }
+      pointerDragRef.current = null;
+      setPointerDrag(null);
+      setDragOverPaneId(null);
+      if (!drag.active) {
+        return;
+      }
+      // Swallow the click that follows, so dropping a file does not also
+      // open it in the current pane.
+      suppressClickUntilRef.current = Date.now() + 250;
+      const paneId = paneAt(event.clientX, event.clientY);
+      if (paneId) {
+        dropNoteIntoPaneRef.current(paneId, drag.path);
+      }
+    };
+
+    const onClickCapture = (event: MouseEvent) => {
+      if (Date.now() < suppressClickUntilRef.current) {
+        event.stopPropagation();
+        event.preventDefault();
+      }
+    };
+
+    window.addEventListener("pointermove", onMove, { passive: false });
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+    window.addEventListener("click", onClickCapture, true);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      window.removeEventListener("click", onClickCapture, true);
+    };
+  }, []);
 
   splitPaneRef.current = splitPane;
   closePaneRef.current = closePane;
@@ -1246,6 +1475,7 @@ export default function App() {
         showToast("上一笔记的未保存修改仍未写入，已停止重试。");
       }
       setActiveContent(markdown);
+      noteContentCacheRef.current.set(path, markdown);
       setSaveState("dirty");
       pendingSaveRef.current = {
         path,
@@ -2169,6 +2399,9 @@ export default function App() {
                 filterFocusRequest={fileFilterFocusRequest}
                 onCreateNote={startNewNote}
                 onOpenNote={(path) => void openNote(path)}
+                onBeginNoteDrag={(event, path, label) =>
+                  beginFileDrag(event, path, label)
+                }
                 onContextMenu={(path, kind, event, selection) => {
                   event.preventDefault();
                   setContextMenu({
@@ -2507,12 +2740,23 @@ export default function App() {
                       const paneTitle = pane.path
                         ? paneTab?.title || basename(pane.path)
                         : "空分栏";
+                      // The focused pane always renders the live document,
+                      // even for the one render before its stored path syncs.
+                      const displayPath =
+                        isFocused && activePath ? activePath : pane.path;
+                      const displayTitle =
+                        isFocused && activePath ? activeTitle : paneTitle;
                       return (
                         <div
                           className={`pane-cell ${
                             isFocused ? "is-focused" : ""
+                          } ${
+                            dragOverPaneId === pane.id
+                              ? "is-drop-target"
+                              : ""
                           }`}
                           key={pane.id}
+                          data-pane-id={pane.id}
                           onMouseDown={() => {
                             if (!isFocused) {
                               void focusPane(pane.id);
@@ -2523,9 +2767,9 @@ export default function App() {
                             <div className="pane-header">
                               <span
                                 className="pane-header-title"
-                                title={pane.path || undefined}
+                                title={displayPath || undefined}
                               >
-                                {paneTitle}
+                                {displayTitle}
                               </span>
                               <button
                                 type="button"
@@ -2541,58 +2785,77 @@ export default function App() {
                               </button>
                             </div>
                           ) : null}
-                          {isFocused ? (
-                            activePath ? (
-                              <EditorPane
-                                ref={editorRef}
-                                key={activeTabKey || activePath}
-                                path={activePath}
-                                title={activeTitle}
-                                content={activeContent}
-                                onChange={(markdown) =>
-                                  handleEditorChange(activePath, markdown)
-                                }
-                                readOnly={activeEditorMode === "read"}
-                                onError={showToast}
-                                onZoom={(step) =>
-                                  setSettings((current) => {
-                                    // Ctrl+wheel is a document-level zoom
-                                    // gesture and shares the persisted
-                                    // font-size setting with the panel.
-                                    const editorFontSize =
-                                      adjustEditorFontSize(
-                                        current.editorFontSize,
-                                        step,
-                                      );
-                                    return editorFontSize ===
-                                      current.editorFontSize
-                                      ? current
-                                      : { ...current, editorFontSize };
-                                  })
-                                }
-                              />
-                            ) : (
-                              <div className="empty-note-state">
-                                <FilePenLine size={28} />
-                                <h2>选择一篇笔记开始编辑</h2>
-                                <p>
-                                  从左侧文件列表打开笔记，或者新建一篇
-                                  Markdown。
-                                </p>
-                                <button
-                                  type="button"
-                                  className="secondary-action"
-                                  onClick={startNewNote}
-                                >
-                                  新建笔记
-                                </button>
-                              </div>
-                            )
+                          {isFocused && !displayPath ? (
+                            <div className="empty-note-state">
+                              <FilePenLine size={28} />
+                              <h2>选择一篇笔记开始编辑</h2>
+                              <p>
+                                从左侧文件列表打开笔记，或者新建一篇
+                                Markdown。
+                              </p>
+                              <button
+                                type="button"
+                                className="secondary-action"
+                                onClick={startNewNote}
+                              >
+                                新建笔记
+                              </button>
+                            </div>
                           ) : (
-                            <PanePreview
-                              path={pane.path}
-                              title={paneTitle}
+                            <PaneEditor
+                              key={`${pane.id}\u0000${displayPath}`}
+                              path={displayPath}
+                              title={displayTitle}
+                              isFocused={isFocused}
+                              liveContent={
+                                isFocused ? activeContent : undefined
+                              }
+                              readOnly={
+                                isFocused
+                                  ? activeEditorMode === "read"
+                                  : true
+                              }
+                              findEnabled={isFocused}
                               revision={paneRevision + vaultRevision}
+                              initialContent={
+                                displayPath
+                                  ? noteContentCacheRef.current.get(
+                                      displayPath,
+                                    )
+                                  : undefined
+                              }
+                              editorRef={isFocused ? editorRef : undefined}
+                              onChange={(markdown) => {
+                                if (isFocused) {
+                                  handleEditorChange(
+                                    displayPath,
+                                    markdown,
+                                  );
+                                }
+                              }}
+                              onZoom={(step) => {
+                                setSettings((current) => {
+                                  // Ctrl+wheel is a document-level zoom
+                                  // gesture and shares the persisted
+                                  // font-size setting with the panel.
+                                  const editorFontSize =
+                                    adjustEditorFontSize(
+                                      current.editorFontSize,
+                                      step,
+                                    );
+                                  return editorFontSize ===
+                                    current.editorFontSize
+                                    ? current
+                                    : { ...current, editorFontSize };
+                                });
+                              }}
+                              onError={showToast}
+                              onLoaded={(loadedPath, content) => {
+                                noteContentCacheRef.current.set(
+                                  loadedPath,
+                                  content,
+                                );
+                              }}
                             />
                           )}
                         </div>
@@ -2651,6 +2914,18 @@ export default function App() {
       </footer>
 
       {toast ? <div className="toast">{toast}</div> : null}
+
+      {pointerDrag ? (
+        <div
+          className="note-drag-ghost"
+          style={{
+            left: pointerDrag.x + 14,
+            top: pointerDrag.y + 12,
+          }}
+        >
+          {pointerDrag.label}
+        </div>
+      ) : null}
 
       {updater.state.phase === "available" &&
       !updater.dialogOpen &&
