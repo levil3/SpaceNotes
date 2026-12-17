@@ -42,6 +42,7 @@ const IPC_METHODS = Object.freeze({
   "window:toggle-maximize": "toggleMaximizeWindow",
   "window:close": "closeWindow",
   "app:open-path": "openPath",
+  "app:quit": "quitApp",
   "update:state": "getUpdateState",
   "update:check": "checkForUpdate",
   "update:download": "downloadUpdate",
@@ -165,6 +166,7 @@ function createLevilNotesApi({
       }
       return hostAction(hostActions, "openPath")(target);
     },
+    quitApp: () => hostAction(hostActions, "quitApp")(),
 
     getUpdateState: () => requireUpdateService().getState(),
 
@@ -178,12 +180,25 @@ function createLevilNotesApi({
     cancelUpdate: () => requireUpdateService().cancel(),
 
     /**
-     * 由宿主决定怎么打开安装包：Electron 有 shell.openPath，可以直接装；
-     * macOS sidecar 没有打开能力，把路径交回渲染层走宿主桥。
+     * 自动安装优先交给宿主：Windows 启动静默 NSIS，macOS 启动替换 helper。
+     * 只有宿主没有安装能力时才回退到打开安装包让用户手动处理。
      */
     installUpdate: async () => {
       const service = requireUpdateService();
       const plan = service.installPlan();
+      const install =
+        hostActions && typeof hostActions.installUpdate === "function"
+          ? hostActions.installUpdate
+          : null;
+      if (install) {
+        const result = await install(plan);
+        return {
+          ...service.getState(),
+          opened: result?.opened !== false,
+          installing: result?.installing === true,
+          target: plan.target,
+        };
+      }
       const open =
         hostActions && typeof hostActions.openPath === "function"
           ? hostActions.openPath

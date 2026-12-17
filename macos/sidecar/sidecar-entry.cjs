@@ -1,4 +1,6 @@
+const fs = require("node:fs");
 const path = require("node:path");
+const { spawn } = require("node:child_process");
 const { createLevilNotesApi } = require("../../electron/api.cjs");
 const {
   requireNativeFileOperations,
@@ -94,6 +96,58 @@ function reportLog(event, error) {
   );
 }
 
+/**
+ * The sidecar is about to be terminated together with the old app. A detached
+ * Node helper therefore performs the actual DMG replacement and relaunch.
+ */
+async function launchMacUpdateInstaller({ plan, settingsPath }) {
+  if (process.platform !== "darwin") {
+    throw new Error("当前平台不支持 macOS 更新安装。");
+  }
+  const appBundle = process.env.SPACENOTES_APP_BUNDLE;
+  if (!appBundle) {
+    throw new Error("缺少应用安装位置。");
+  }
+  const target = plan && plan.target;
+  if (typeof target !== "string" || !target.toLowerCase().endsWith(".dmg")) {
+    throw new Error("更新安装包无效。");
+  }
+  if (!fs.existsSync(target)) {
+    throw new Error("更新安装包不存在。");
+  }
+  const installerScript = path.resolve(__dirname, "../scripts/install-macos.cjs");
+  if (!fs.existsSync(installerScript)) {
+    throw new Error("更新安装器缺失。");
+  }
+
+  const parentPid = Number(process.env.SPACENOTES_PARENT_PID || 0);
+  const args = [
+    installerScript,
+    target,
+    "--applications-dir",
+    path.dirname(appBundle),
+    "--relaunch",
+    appBundle,
+    "--log",
+    path.join(path.dirname(settingsPath), "update-install.log"),
+  ];
+  if (Number.isInteger(parentPid) && parentPid > 0) {
+    args.push("--wait-for-pid", String(parentPid));
+  }
+
+  const child = spawn(process.execPath, args, {
+    detached: true,
+    stdio: "ignore",
+    env: { ...process.env },
+  });
+  await new Promise((resolve, reject) => {
+    child.once("spawn", resolve);
+    child.once("error", reject);
+  });
+  child.unref();
+  return { opened: true, installing: true };
+}
+
 async function main() {
   const { token, internalToken } = await readLaunchTokens();
   const settingsPath = requiredEnvironment("SPACENOTES_SETTINGS_PATH");
@@ -153,6 +207,8 @@ async function main() {
       toggleMaximizeWindow: unsupportedHostAction,
       closeWindow: unsupportedHostAction,
       // 故意不提供 openPath：安装包由渲染层经宿主桥交给 NSWorkspace 打开。
+      installUpdate: (plan) =>
+        launchMacUpdateInstaller({ plan, settingsPath }),
     },
   });
   const api = sharedApi;
@@ -224,4 +280,4 @@ main().catch((error) => {
   process.exit(1);
 });
 
-module.exports = { readLaunchTokens };
+module.exports = { launchMacUpdateInstaller, readLaunchTokens };

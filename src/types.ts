@@ -59,6 +59,7 @@ export interface UpdateState {
 export interface UpdateInstallResult extends UpdateState {
   opened: boolean;
   target?: string;
+  installing?: boolean;
 }
 
 export interface UpdateReleaseResult {
@@ -276,6 +277,7 @@ export interface LevilNotesApi {
   cancelUpdate(): Promise<UpdateState>;
   installUpdate(): Promise<UpdateInstallResult>;
   openUpdateReleasePage(): Promise<UpdateReleaseResult>;
+  quitApp(): Promise<void>;
   onUpdateChanged(callback: (state: UpdateState) => void): () => void;
 
   minimizeWindow(): Promise<void>;

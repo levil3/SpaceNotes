@@ -211,7 +211,9 @@ class UpdateService {
     this.state = {
       ...emptyState(),
       currentVersion,
-      canInstallInApp: this.platform === "win",
+      // Both packaged platforms hand the downloaded installer to a helper
+      // that exits the app, replaces the bundle, and relaunches it.
+      canInstallInApp: true,
     };
     this.controller = null;
     this.cancelled = false;

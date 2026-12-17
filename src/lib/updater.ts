@@ -185,21 +185,39 @@ export function useUpdater({
     if (!host) {
       return;
     }
-    const result = await host.installUpdate();
-    setState(result);
-    setDialogOpen(false);
-    // macOS 的 sidecar 没有打开能力，由宿主桥打开下载好的 DMG。
-    if (!result.opened && result.target) {
-      try {
-        await host.openPath(result.target);
-      } catch (error) {
-        // 宿主拒绝打开安装包时，把原因带回界面而不是让用户以为什么都没发生。
-        setState({
-          ...result,
-          error: error instanceof Error ? error.message : "无法打开安装包。",
-        });
-        setDialogOpen(true);
+    setBusy(true);
+    try {
+      const result = await host.installUpdate();
+      setState(result);
+      setDialogOpen(false);
+      if (result.installing) {
+        // macOS 的安装 helper 在后台等待本进程退出；让 AppKit 走正常的
+        // applicationShouldTerminate 流程，先把未保存的笔记写回磁盘。
+        await host.quitApp();
+        return;
       }
+      // 宿主没有自动安装能力时，回退到打开安装包让用户手动处理。
+      if (!result.opened && result.target) {
+        try {
+          await host.openPath(result.target);
+        } catch (error) {
+          // 宿主拒绝打开安装包时，把原因带回界面而不是让用户以为什么都没发生。
+          setState({
+            ...result,
+            error: error instanceof Error ? error.message : "无法打开安装包。",
+          });
+          setDialogOpen(true);
+        }
+      }
+    } catch (error) {
+      setState((current) => ({
+        ...current,
+        phase: "error",
+        error: error instanceof Error ? error.message : "安装更新失败。",
+      }));
+      setDialogOpen(true);
+    } finally {
+      setBusy(false);
     }
   }, []);
 

@@ -53,6 +53,8 @@ final class SidecarManager {
             configuration.allowedOrigins.joined(separator: ",")
         environment["SPACENOTES_PARENT_PID"] =
             String(configuration.parentPID)
+        // In-app updates replace this bundle and relaunch it after the app exits.
+        environment["SPACENOTES_APP_BUNDLE"] = Bundle.main.bundleURL.path
         // 更新检查需要真实的应用版本号，sidecar 自己拿不到 bundle 版本。
         environment["SPACENOTES_APP_VERSION"] = Bundle.main
             .object(forInfoDictionaryKey: "CFBundleShortVersionString")

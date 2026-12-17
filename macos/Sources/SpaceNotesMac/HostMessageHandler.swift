@@ -161,6 +161,12 @@ final class HostMessageHandler: NSObject, WKScriptMessageHandler {
         case "closeWindow":
             window?.performClose(nil)
             resolve(request, value: NSNull())
+        case "quitApp":
+            // The update helper waits for this process to exit before it
+            // replaces the bundle. Terminate through AppKit so pending edits
+            // are flushed first by applicationShouldTerminate.
+            resolve(request, value: NSNull())
+            NSApplication.shared.terminate(nil)
         default:
             reject(request, message: "当前宿主不支持该操作。")
         }

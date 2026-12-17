@@ -183,6 +183,7 @@
       toggleMaximizeWindow: () =>
         requestHost("toggleMaximizeWindow"),
       closeWindow: () => requestHost("closeWindow"),
+      quitApp: () => requestHost("quitApp"),
 
       getUpdateState: () => invoke("getUpdateState"),
       checkForUpdate: (options) => invoke("checkForUpdate", [options]),

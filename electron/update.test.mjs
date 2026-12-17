@@ -340,7 +340,7 @@ describe("UpdateService", () => {
     expect(plan.quitAfterInstall).toBe(true);
   });
 
-  it("安装计划：macOS 只打开 DMG，不退出应用", async () => {
+  it("安装计划：macOS 也支持自动替换，但回退打开 DMG 时不退出应用", async () => {
     const bytes = [3];
     const digest = await import("node:crypto").then(({ createHash }) =>
       createHash("sha256").update(Buffer.from(bytes)).digest("hex"),
@@ -364,7 +364,7 @@ describe("UpdateService", () => {
       arch: "arm64",
     });
     const checked = await service.check({ force: true });
-    expect(checked.canInstallInApp).toBe(false);
+    expect(checked.canInstallInApp).toBe(true);
     await service.download();
     const plan = service.installPlan();
     expect(plan.target).toMatch(/\.dmg$/);

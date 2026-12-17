@@ -76,6 +76,7 @@ function createFixture() {
     minimizeWindow: vi.fn(),
     toggleMaximizeWindow: vi.fn(),
     closeWindow: vi.fn(),
+    quitApp: vi.fn(),
   };
 
   return {
@@ -188,6 +189,7 @@ describe("shared LevilNotes API", () => {
     api.minimizeWindow();
     api.toggleMaximizeWindow();
     api.closeWindow();
+    await api.quitApp();
 
     expect(hostActions.showInFolder).toHaveBeenCalledWith("notes/today.md");
     expect(hostActions.readClipboardText).toHaveBeenCalledOnce();
@@ -198,6 +200,7 @@ describe("shared LevilNotes API", () => {
     expect(hostActions.minimizeWindow).toHaveBeenCalledOnce();
     expect(hostActions.toggleMaximizeWindow).toHaveBeenCalledOnce();
     expect(hostActions.closeWindow).toHaveBeenCalledOnce();
+    expect(hostActions.quitApp).toHaveBeenCalledOnce();
     expect(vaultService.readNote).not.toHaveBeenCalled();
     expect(gitService.status).not.toHaveBeenCalled();
   });
@@ -252,6 +255,28 @@ describe("更新相关 API", () => {
     expect(hostActions.quitApp).toHaveBeenCalledOnce();
     expect(updateService.installPlan).toHaveBeenCalledOnce();
     vi.useRealTimers();
+  });
+
+  it("宿主支持自动安装时：直接交给宿主替换旧版本", async () => {
+    const installUpdate = vi.fn(async () => ({ opened: true }));
+    const openPath = vi.fn(async () => {});
+    const { api, updateService } = createUpdateApi({
+      installUpdate,
+      openPath,
+      quitApp: vi.fn(),
+    });
+
+    const result = await api.installUpdate();
+
+    expect(installUpdate).toHaveBeenCalledWith({
+      target: "/tmp/updates/Levil Notes Setup 0.2.0.exe",
+      quitAfterInstall: true,
+    });
+    expect(openPath).not.toHaveBeenCalled();
+    expect(result.opened).toBe(true);
+    expect(result.target).toBe(
+      "/tmp/updates/Levil Notes Setup 0.2.0.exe",
+    );
   });
 
   it("没有宿主打开能力时：把路径交回渲染层", async () => {

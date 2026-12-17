@@ -79,6 +79,7 @@ contextBridge.exposeInMainWorld("levilNotes", {
   installUpdate: () => ipcRenderer.invoke("update:install"),
   openUpdateReleasePage: () =>
     ipcRenderer.invoke("update:release-page"),
+  quitApp: () => ipcRenderer.invoke("app:quit"),
 
   onUpdateChanged: (callback) => {
     const listener = (_event, state) => callback(state);

@@ -278,7 +278,8 @@ mkdir -p \
   "$APP_PATH/Contents/MacOS" \
   "$APP_PATH/Contents/Resources/web" \
   "$APP_PATH/Contents/Resources/sidecar/electron" \
-  "$APP_PATH/Contents/Resources/sidecar/macos/sidecar"
+  "$APP_PATH/Contents/Resources/sidecar/macos/sidecar" \
+  "$APP_PATH/Contents/Resources/sidecar/macos/scripts"
 cp "$SWIFT_BIN_PATH/SpaceNotes" \
   "$APP_PATH/Contents/MacOS/SpaceNotes"
 cp "$NODE_STAGING/node" "$APP_PATH/Contents/Resources/node"
@@ -292,6 +293,8 @@ cp "$MACOS_ROOT/sidecar/sidecar-entry.cjs" \
   "$MACOS_ROOT/sidecar/server.cjs" \
   "$MACOS_ROOT/sidecar/file-operations.cjs" \
   "$APP_PATH/Contents/Resources/sidecar/macos/sidecar/"
+cp "$MACOS_ROOT/scripts/install-macos.cjs" \
+  "$APP_PATH/Contents/Resources/sidecar/macos/scripts/"
 cp "$BUILD_ROOT/space-notes-fs" \
   "$APP_PATH/Contents/Resources/sidecar/space-notes-fs"
 cp "$BUILD_ROOT/sidecar-runtime/package.json" \

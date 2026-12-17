@@ -1,10 +1,13 @@
+import { execFile } from "node:child_process";
 import { createRequire } from "node:module";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
 const require = createRequire(import.meta.url);
+const execFileAsync = promisify(execFile);
 const {
   APP_NAME,
   DEFAULT_APPLICATIONS_DIR,
@@ -59,6 +62,76 @@ describe("macOS fixed-path installer", () => {
       applicationsDir: "/Applications",
     });
   });
+
+  it("parses the detached update helper options", () => {
+    expect(
+      parseArguments([
+        "/tmp/Levil Notes 0.2.0-arm64.dmg",
+        "--applications-dir",
+        "/Applications",
+        "--wait-for-pid",
+        "4321",
+        "--relaunch",
+        "/Applications/Levil Notes.app",
+        "--log",
+        "/tmp/update-install.log",
+      ]),
+    ).toEqual({
+      input: "/tmp/Levil Notes 0.2.0-arm64.dmg",
+      applicationsDir: "/Applications",
+      waitForPid: 4321,
+      relaunchPath: "/Applications/Levil Notes.app",
+      logPath: "/tmp/update-install.log",
+    });
+  });
+
+  it.runIf(process.platform === "darwin")(
+    "waits for the old process before replacing the installed app",
+    async () => {
+      const { applicationsDir, sourcesDir } = await createWorkspace();
+      const previousSource = await createAppBundle(
+        sourcesDir,
+        "Levil Notes 0.1.21-arm64.app",
+        "previous",
+      );
+      await installAppBundle({
+        sourceApp: previousSource,
+        applicationsDir,
+      });
+
+      const nextSource = await createAppBundle(
+        sourcesDir,
+        "Levil Notes 0.1.22-arm64.app",
+        "next",
+      );
+      const logPath = path.join(applicationsDir, "update-install.log");
+      const oldProcess = execFile(process.execPath, [
+        "-e",
+        "setTimeout(() => process.exit(0), 200)",
+      ]);
+
+      await execFileAsync(
+        process.execPath,
+        [
+          path.resolve("macos/scripts/install-macos.cjs"),
+          nextSource,
+          "--applications-dir",
+          applicationsDir,
+          "--wait-for-pid",
+          String(oldProcess.pid),
+          "--log",
+          logPath,
+        ],
+      );
+
+      expect(
+        await readMarker(path.join(applicationsDir, APP_NAME)),
+      ).toBe("next");
+      const log = await fsp.readFile(logPath, "utf8");
+      expect(log).toContain("old-version-exited");
+      expect(log).toContain("installed=");
+    },
+  );
 
   it("installs a bundle once at the fixed application path", async () => {
     const { applicationsDir, sourcesDir } = await createWorkspace();

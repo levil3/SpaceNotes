@@ -18,6 +18,7 @@ const {
 const { GitService } = require("./git.cjs");
 const { SettingsStore, VaultService } = require("./vault.cjs");
 const { UpdateService } = require("./update.cjs");
+const { installWindowsUpdate } = require("./update-install.cjs");
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -42,6 +43,30 @@ function sendVaultChanged(snapshot) {
     return;
   }
   mainWindow.webContents.send("vault:changed", snapshot);
+}
+
+/**
+ * The editor debounces writes, so an update installer must wait for the
+ * renderer to flush before it replaces the executable. The timeout keeps a
+ * wedged renderer from blocking the installation forever.
+ */
+function flushRendererPendingSave(windowRef, timeoutMs = 1500) {
+  if (!windowRef || windowRef.isDestroyed()) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, timeoutMs);
+    windowRef.webContents
+      .executeJavaScript(
+        "window.__levilNotesHostFlushSave?.() ?? null",
+        true,
+      )
+      .catch(() => null)
+      .finally(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+  });
 }
 
 async function createWindow() {
@@ -84,14 +109,7 @@ async function createWindow() {
         windowRef.close();
       }
     };
-    const timer = setTimeout(finish, 1500);
-    windowRef.webContents
-      .executeJavaScript("window.__levilNotesHostFlushSave?.() ?? null", true)
-      .catch(() => null)
-      .finally(() => {
-        clearTimeout(timer);
-        finish();
-      });
+    void flushRendererPendingSave(windowRef).finally(finish);
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -165,6 +183,18 @@ function createDesktopApi() {
     closeWindow: () => mainWindow?.close(),
     openPath: (target) => shell.openPath(target),
     quitApp: () => app.quit(),
+    installUpdate: async (plan) => {
+      if (process.platform !== "win32") {
+        // The packaged macOS app installs through the native sidecar helper.
+        return { opened: false };
+      }
+      await installWindowsUpdate({
+        target: plan && plan.target,
+        flush: () => flushRendererPendingSave(mainWindow),
+        quit: () => app.quit(),
+      });
+      return { opened: true, installing: true };
+    },
   };
 
   return createLevilNotesApi({

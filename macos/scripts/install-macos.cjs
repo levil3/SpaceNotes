@@ -88,6 +88,51 @@ async function removeTree(treePath) {
   });
 }
 
+async function appendInstallLog(logPath, message) {
+  if (!logPath) {
+    return;
+  }
+  try {
+    await fsp.mkdir(path.dirname(logPath), { recursive: true });
+    await fsp.appendFile(
+      logPath,
+      `${new Date().toISOString()} ${message}\n`,
+      "utf8",
+    );
+  } catch {
+    // Diagnostics logging must never break the installation itself.
+  }
+}
+
+function processIsRunning(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+
+async function waitForProcessExit(pid, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!processIsRunning(pid)) {
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  return !processIsRunning(pid);
+}
+
+function relaunchApplication(appPath) {
+  execFileSync("/usr/bin/open", [appPath], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
 async function installAppBundle({
   sourceApp,
   applicationsDir = DEFAULT_APPLICATIONS_DIR,
@@ -207,6 +252,7 @@ function printUsage() {
       "",
       `默认固定更新到：${DEFAULT_APPLICATIONS_DIR}/${APP_NAME}`,
       "重复执行会替换同一个应用，不创建版本目录或长期备份。",
+      "更新模式可选：--wait-for-pid <pid> --relaunch <app> --log <file>",
     ].join("\n"),
   );
 }
@@ -214,6 +260,9 @@ function printUsage() {
 function parseArguments(argv) {
   let input = "";
   let applicationsDir = DEFAULT_APPLICATIONS_DIR;
+  let waitForPid = null;
+  let relaunchPath = "";
+  let logPath = "";
 
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
@@ -223,6 +272,28 @@ function parseArguments(argv) {
         throw new Error("--applications-dir 需要目录参数");
       }
       applicationsDir = value;
+      index += 1;
+    } else if (argument === "--wait-for-pid") {
+      const value = argv[index + 1];
+      const pid = Number(value);
+      if (!Number.isInteger(pid) || pid <= 0) {
+        throw new Error("--wait-for-pid 需要正整数进程号");
+      }
+      waitForPid = pid;
+      index += 1;
+    } else if (argument === "--relaunch") {
+      const value = argv[index + 1];
+      if (!value) {
+        throw new Error("--relaunch 需要应用路径");
+      }
+      relaunchPath = value;
+      index += 1;
+    } else if (argument === "--log") {
+      const value = argv[index + 1];
+      if (!value) {
+        throw new Error("--log 需要日志路径");
+      }
+      logPath = value;
       index += 1;
     } else if (argument.startsWith("-")) {
       throw new Error(`未知参数：${argument}`);
@@ -236,7 +307,13 @@ function parseArguments(argv) {
   if (!input) {
     throw new Error("缺少 .app 或 .dmg 路径");
   }
-  return { input, applicationsDir };
+  return {
+    input,
+    applicationsDir,
+    ...(waitForPid ? { waitForPid } : {}),
+    ...(relaunchPath ? { relaunchPath } : {}),
+    ...(logPath ? { logPath } : {}),
+  };
 }
 
 function mountDmg(dmgPath) {
@@ -295,12 +372,27 @@ async function main(argv = process.argv.slice(2)) {
     return null;
   }
 
-  const { input, applicationsDir } = parseArguments(argv);
+  const {
+    input,
+    applicationsDir,
+    waitForPid,
+    relaunchPath,
+    logPath,
+  } = parseArguments(argv);
+  const log = (message) => appendInstallLog(logPath, message);
   const sourcePath = path.resolve(input);
   const sourceStats = await fsp.stat(sourcePath);
   let mountedDmg = null;
 
   try {
+    if (waitForPid) {
+      await log(`wait-pid=${waitForPid}`);
+      if (!(await waitForProcessExit(waitForPid))) {
+        throw new Error("等待旧版本退出超时。");
+      }
+      await log("old-version-exited");
+    }
+
     let sourceApp = sourcePath;
     if (sourceStats.isFile() && sourcePath.toLowerCase().endsWith(".dmg")) {
       mountedDmg = mountDmg(sourcePath);
@@ -316,8 +408,24 @@ async function main(argv = process.argv.slice(2)) {
       sourceApp,
       applicationsDir,
     });
+    await log(`installed=${installedPath}`);
     console.log(`已更新固定安装位置：${installedPath}`);
+    if (relaunchPath) {
+      relaunchApplication(relaunchPath);
+      await log(`relaunched=${relaunchPath}`);
+    }
     return installedPath;
+  } catch (error) {
+    await log(`failed=${error.message}`);
+    if (relaunchPath) {
+      try {
+        relaunchApplication(relaunchPath);
+        await log(`relaunch-after-failure=${relaunchPath}`);
+      } catch (relaunchError) {
+        await log(`relaunch-failed=${relaunchError.message}`);
+      }
+    }
+    throw error;
   } finally {
     if (mountedDmg) {
       mountedDmg.detach();
@@ -337,4 +445,6 @@ module.exports = {
   DEFAULT_APPLICATIONS_DIR,
   installAppBundle,
   parseArguments,
+  processIsRunning,
+  waitForProcessExit,
 };

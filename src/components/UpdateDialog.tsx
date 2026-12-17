@@ -204,7 +204,7 @@ export function UpdateDialog({ updater }: UpdateDialogProps) {
             <>
               {state.canInstallInApp ? (
                 <p className="update-copy">
-                  安装程序会关闭 Levil Notes，完成覆盖安装后自动重新打开。
+                  应用会自动退出、替换旧版本，并在安装完成后重新打开。
                 </p>
               ) : (
                 <ol className="update-steps">
