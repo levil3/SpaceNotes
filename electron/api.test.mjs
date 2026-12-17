@@ -35,6 +35,7 @@ function createFixture() {
     backlinks: vi.fn(() => []),
     tags: vi.fn(() => []),
     refreshIndex: vi.fn(async () => ({ path: "/notes", files: [] })),
+    restartWatcher: vi.fn(async () => {}),
     getVaultPath: vi.fn(() => "/notes"),
   };
 
@@ -173,6 +174,7 @@ describe("shared LevilNotes API", () => {
     expect(settingsStore.save).toHaveBeenCalledWith({
       showHiddenFiles: true,
     });
+    expect(vaultService.restartWatcher).toHaveBeenCalledOnce();
     expect(vaultService.refreshIndex).toHaveBeenCalledOnce();
   });
 

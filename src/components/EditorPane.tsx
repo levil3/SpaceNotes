@@ -119,6 +119,9 @@ interface ProseMirrorNodeViewElement extends HTMLElement {
       initialized?: boolean;
       initializeCodeMirror?: () => void;
       update?: (node: unknown) => boolean;
+      stopEvent?: ((event: Event) => boolean) & {
+        __levilTableCaretPatched?: boolean;
+      };
     };
   };
 }
@@ -140,6 +143,38 @@ function syncCodeBlockEditability(root: HTMLElement | null) {
         return;
       }
       viewDesc.spec.update?.(viewDesc.node);
+    });
+}
+
+/**
+ * Crepe's table block selects the whole cell paragraph as a node on the first
+ * click. That draws a focus box around the text and makes typing replace the
+ * cell instead of inserting at the caret. Keep the block's drag/drop guards
+ * but let ProseMirror place a normal text selection inside cells.
+ */
+function allowNormalTableCellCaret(root: HTMLElement | null) {
+  root
+    ?.querySelectorAll<ProseMirrorNodeViewElement>(".milkdown-table-block")
+    .forEach((block) => {
+      const spec = block.pmViewDesc?.spec;
+      if (!spec || spec.stopEvent?.__levilTableCaretPatched) {
+        return;
+      }
+      const patched = (event: Event) => {
+        if (event.type === "drop" || event.type.startsWith("drag")) {
+          return true;
+        }
+        if (
+          (event.type === "mousedown" || event.type === "pointerdown") &&
+          event.target instanceof Element &&
+          event.target.closest("button")
+        ) {
+          return true;
+        }
+        return false;
+      };
+      patched.__levilTableCaretPatched = true;
+      spec.stopEvent = patched;
     });
 }
 
@@ -837,6 +872,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
         classifyTimer = window.setTimeout(() => {
           classifyTimer = null;
           classifyPreviewBlocks();
+          allowNormalTableCellCaret(root);
         }, 50);
       };
       /**
@@ -988,6 +1024,10 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
           [CrepeFeature.ImageBlock]: false,
         },
         featureConfigs: {
+          // Crepe's virtual caret draws extra bracket-like borders around the
+          // character next to bold/italic/code marks, which looks like a stray
+          // input box in edit mode. Use the native accent-coloured caret.
+          [CrepeFeature.Cursor]: { virtual: false },
           [CrepeFeature.CodeMirror]: {
             theme: codeBlockTheme,
             copyText: "复制",
@@ -1036,6 +1076,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
           // cannot leave the Markdown view in the wrong editability state.
           crepe.setReadonly(readOnlyRef.current);
           syncCodeBlockEditability(root);
+          allowNormalTableCellCaret(root);
           scheduleBlockClassification();
           root.setAttribute("spellcheck", "false");
           root

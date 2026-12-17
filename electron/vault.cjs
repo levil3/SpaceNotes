@@ -859,10 +859,33 @@ class VaultService {
 
   async startWatcher() {
     this.watcher = chokidar.watch(this.vaultPath, {
-      ignored: (watchedPath) => {
-        const relative = toPosixPath(path.relative(this.vaultPath, watchedPath));
-        const segments = relative.split("/").filter(Boolean);
+      followSymlinks: false,
+      ignored: (watchedPath, stats) => {
+        const relative = path.relative(this.vaultPath, watchedPath);
+        if (relative.startsWith("..") || path.isAbsolute(relative)) {
+          return true;
+        }
+        if (!relative) {
+          return false;
+        }
+
+        // `followSymlinks: false` makes Chokidar lstat entries, so symlinks,
+        // sockets, FIFOs and devices are neither directories nor regular
+        // files. Never hand them to fs.watch: sockets error out, FIFOs can
+        // block, and a directory symlink would pull its whole target in.
+        if (stats && !stats.isDirectory() && !stats.isFile()) {
+          return true;
+        }
+
+        const segments = toPosixPath(relative).split("/").filter(Boolean);
         if (segments.includes(".git")) {
+          return true;
+        }
+
+        if (
+          !this.settingsStore.get().showHiddenFiles &&
+          segments.some((segment) => segment.startsWith("."))
+        ) {
           return true;
         }
 
@@ -879,6 +902,12 @@ class VaultService {
         stabilityThreshold: 180,
         pollInterval: 60,
       },
+    });
+
+    this.watcher.on("error", (error) => {
+      // An unwatchable entry or a transient EMFILE/EPERM must not turn into
+      // an uncaught EventEmitter error and take down the whole application.
+      console.warn("Vault watcher error:", error?.message || error);
     });
 
     const schedule = async (relativePath) => {
@@ -941,6 +970,14 @@ class VaultService {
       await this.watcher.close();
       this.watcher = null;
     }
+  }
+
+  async restartWatcher() {
+    if (!this.vaultPath) {
+      return;
+    }
+    await this.closeWatcher();
+    await this.startWatcher();
   }
 
   /**

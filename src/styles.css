@@ -3436,10 +3436,6 @@ kbd {
   margin: 22px 0;
 }
 
-.editor-mount .milkdown .ProseMirror-selectednode {
-  outline: 2px solid var(--accent);
-}
-
 .editor-mount .milkdown ::selection {
   background: color-mix(in srgb, var(--accent) 24%, transparent);
 }

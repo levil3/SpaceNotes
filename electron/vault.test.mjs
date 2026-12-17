@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -31,6 +32,13 @@ afterEach(async () => {
     ),
   );
 });
+
+function waitForWatcherReady(watcher) {
+  if (!watcher || watcher._readyEmitted) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => watcher.once("ready", resolve));
+}
 
 async function createFixture(platformActions = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "space-notes-"));
@@ -960,6 +968,143 @@ describe("VaultService hidden entries", () => {
         expect.arrayContaining([".drafts", ".drafts/archive", "empty", "visible"]),
       );
       expect(withHidden.directories).not.toContain(".git");
+    } finally {
+      await vault.closeWatcher();
+    }
+  });
+});
+
+describe("VaultService watcher safety", () => {
+  it.runIf(process.platform !== "win32")(
+    "does not follow symlinks outside the vault",
+    async () => {
+      const { root, vault } = await createFixture();
+      const outsideRoot = await fs.mkdtemp(
+        path.join(os.tmpdir(), "space-notes-watch-outside-"),
+      );
+      temporaryDirectories.push(outsideRoot);
+      await fs.writeFile(
+        path.join(outsideRoot, "secret.md"),
+        "# Secret\n",
+        "utf8",
+      );
+      for (let index = 0; index < 5; index += 1) {
+        await fs.mkdir(path.join(outsideRoot, `nested-${index}`), {
+          recursive: true,
+        });
+      }
+
+      try {
+        await vault.closeWatcher();
+        await fs.symlink(outsideRoot, path.join(root, "linked"), "dir");
+        await fs.symlink(
+          path.join(outsideRoot, "secret.md"),
+          path.join(root, "secret-link.md"),
+        );
+        await vault.startWatcher();
+        await waitForWatcherReady(vault.watcher);
+
+        const vaultPath = vault.getVaultPath();
+        const outsideRealPath = await fs.realpath(outsideRoot);
+        const linkedPath = path.join(vaultPath, "linked");
+        const watched = vault.watcher.getWatched();
+        const watchedPaths = Object.keys(watched);
+        expect(
+          watchedPaths.some(
+            (entry) =>
+              entry === outsideRealPath ||
+              entry.startsWith(`${outsideRealPath}${path.sep}`),
+          ),
+        ).toBe(false);
+        expect(
+          watchedPaths.some(
+            (entry) =>
+              entry === linkedPath ||
+              entry.startsWith(`${linkedPath}${path.sep}`),
+          ),
+        ).toBe(false);
+        expect(watched[vaultPath]).not.toContain("linked");
+        expect(watched[vaultPath]).not.toContain("secret-link.md");
+      } finally {
+        await vault.closeWatcher();
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "ignores sockets and handles watcher errors without crashing",
+    async () => {
+      const root = await fs.mkdtemp(
+        path.join(os.tmpdir(), "space-notes-watch-socket-"),
+      );
+      temporaryDirectories.push(root);
+      const socketPath = path.join(root, "dev.sock");
+      const server = net.createServer();
+      await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(socketPath, resolve);
+      });
+      const settings = new SettingsStore(path.join(root, "settings.json"));
+      await settings.load();
+      const vault = new VaultService(settings, () => {});
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+      try {
+        await vault.open(root);
+        await waitForWatcherReady(vault.watcher);
+
+        expect(vault.watcher.getWatched()[root] ?? []).not.toContain(
+          "dev.sock",
+        );
+        expect(vault.watcher.listenerCount("error")).toBeGreaterThan(0);
+        expect(() =>
+          vault.watcher.emit("error", new Error("synthetic watch error")),
+        ).not.toThrow();
+        expect(warn).toHaveBeenCalled();
+      } finally {
+        await vault.closeWatcher();
+        await new Promise((resolve) => server.close(resolve));
+      }
+    },
+  );
+
+  it("does not watch hidden entries while hidden files are disabled", async () => {
+    const root = await fs.mkdtemp(
+      path.join(os.tmpdir(), "space-notes-watch-hidden-"),
+    );
+    temporaryDirectories.push(root);
+    await fs.mkdir(path.join(root, ".hidden"), { recursive: true });
+    await fs.writeFile(
+      path.join(root, ".hidden", "secret.md"),
+      "# Secret\n",
+      "utf8",
+    );
+    await fs.writeFile(
+      path.join(root, "visible.md"),
+      "# Visible\n",
+      "utf8",
+    );
+    const settings = new SettingsStore(path.join(root, "settings.json"));
+    await settings.load();
+    const vault = new VaultService(settings, () => {});
+
+    try {
+      await vault.open(root);
+      await waitForWatcherReady(vault.watcher);
+      const vaultPath = vault.getVaultPath();
+      expect(vault.watcher.getWatched()[vaultPath]).toContain("visible.md");
+      expect(vault.watcher.getWatched()[vaultPath]).not.toContain(".hidden");
+      expect(JSON.stringify(vault.watcher.getWatched())).not.toContain(
+        ".hidden",
+      );
+
+      await settings.save({ showHiddenFiles: true });
+      await vault.restartWatcher();
+      await waitForWatcherReady(vault.watcher);
+      const watchedWithHidden = vault.watcher.getWatched();
+      expect(watchedWithHidden[path.join(vaultPath, ".hidden")]).toContain(
+        "secret.md",
+      );
     } finally {
       await vault.closeWatcher();
     }

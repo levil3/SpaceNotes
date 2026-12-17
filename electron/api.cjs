@@ -138,6 +138,7 @@ function createLevilNotesApi({
         settingsStore.get().recentVault &&
         previousShowHidden !== nextSettings.showHiddenFiles
       ) {
+        await vaultService.restartWatcher();
         await vaultService.refreshIndex();
       }
       return nextSettings;
